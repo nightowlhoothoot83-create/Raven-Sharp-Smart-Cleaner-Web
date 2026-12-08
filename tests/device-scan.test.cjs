@@ -175,6 +175,22 @@ test('cloud scanning honors dashboard selection and displays partial failures', 
  const checkbox=h.el('sources-list').children[0].children[0].children[0];checkbox.checked=false;checkbox.handlers.change();
  h.calls.length=0;await h.cleaner.scanCloud();assert.ok(!h.calls.some(c=>c.path==='/scan/gdrive/a'));
 });
+test('cloud scan distinguishes bounded, legacy, and explicitly complete inventories', async()=>{
+ const h=sourcesHarness(async path=>{
+  if(path==='/sources')return {sources:[{id:'a',type:'gdrive',label:'A'},{id:'b',type:'dropbox',label:'B'},{id:'c',type:'gdrive',label:'C'}]};
+  if(path==='/scan/gdrive/a')return {total_listed:500,scan_complete:false};
+  if(path==='/scan/dropbox/b')return {total_listed:30};
+  if(path==='/scan/gdrive/c')return {total_listed:45,scan_complete:true};
+  return {duplicate_groups:[],candidates:[]};
+ });
+ const statuses = new Map();
+ h.context.SourceDashboard.status = (id, text) => statuses.set(id,text);
+ await h.context.SourceDashboard.load();await h.cleaner.scanCloud();
+ assert.match(statuses.get('a'),/Partial list.*500 files listed/);
+ assert.match(statuses.get('b'),/Full coverage not verified/);
+ assert.match(statuses.get('c'),/Listing complete.*45 files listed/);
+ assert.match(h.el('scan-status').textContent,/1 returned partial lists; 1 did not report full coverage/);
+});
 test('provider sign-in uses nonce state and rejects unmatched callbacks',async()=>{
  const h=sourcesHarness(async()=>({sources:[]}));h.context.SMART_CLEANER_GOOGLE_CLIENT_ID='configured.apps.googleusercontent.com';
  h.context.SourceDashboard.connect('gdrive');
