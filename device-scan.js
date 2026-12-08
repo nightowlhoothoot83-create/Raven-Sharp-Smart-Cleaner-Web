@@ -299,13 +299,24 @@
         el("scan-status").textContent = "Select a connected Google Drive or Dropbox account first, or choose device files above.";
         return;
       }
-      let failed = 0;
+      let failed = 0, partial = 0, unverified = 0;
       for (const source of supported) {
         cancelled(signal);
         el("scan-status").textContent = "Scanning " + source.label + "…";
         try {
-          await api("/scan/" + source.type + "/" + encodeURIComponent(source.id), { method: "POST", signal });
-          window.SourceDashboard?.status(source.id, "Scan completed");
+          const result = await api("/scan/" + source.type + "/" + encodeURIComponent(source.id), { method: "POST", signal });
+          if (runGeneration !== generation) return;
+          cancelled(signal);
+          const listed = Number.isInteger(result?.total_listed) ? " " + result.total_listed + " files listed." : "";
+          if (result?.scan_complete === false) {
+            partial++;
+            window.SourceDashboard?.status(source.id, "Partial list." + listed + " More files may remain.");
+          } else if (result?.scan_complete === true) {
+            window.SourceDashboard?.status(source.id, "Listing complete." + listed);
+          } else {
+            unverified++;
+            window.SourceDashboard?.status(source.id, "Listing returned." + listed + " Full coverage not verified.");
+          }
         } catch (error) {
           if (signal.aborted || !token) throw error;
           failed++;
@@ -314,9 +325,14 @@
       }
       el("scan-status").textContent = "Comparing files…";
       await refreshAnalysis(signal);
-      el("scan-status").textContent = failed
-        ? failed + " accounts failed; results may include earlier scan records. Review account status and results below."
-        : "Selected cloud scans complete. Review results below.";
+      if (runGeneration !== generation) return;
+      const summary = [];
+      if (failed) summary.push(failed + " accounts failed");
+      if (partial) summary.push(partial + " returned partial lists");
+      if (unverified) summary.push(unverified + " did not report full coverage");
+      el("scan-status").textContent = summary.length
+        ? summary.join("; ") + ". Results may include earlier scan records. Review each account below."
+        : "Selected cloud account listings complete. Review results below.";
     } catch (error) {
       if (runGeneration === generation) el("scan-status").textContent = signal.aborted ? "Cloud scan stopped. Completed records remain in your account." : "Cloud scan failed: " + error.message;
     } finally {
