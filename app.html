@@ -164,6 +164,8 @@ nav.topbar .brand{display:flex;align-items:center;gap:12px}nav.topbar .brand img
       <input type="password" id="auth-password" placeholder="••••••••">
     </div>
     <button id="auth-submit" style="width:100%">Log In</button>
+    <div id="google-signin" style="margin-top:14px;display:flex;justify-content:center"></div>
+    <p class="auth-toggle"><a onclick="forgotPassword()">Forgot password?</a></p>
     <p class="error-msg hidden" id="auth-error"></p>
     <p class="auth-toggle">
       <span id="toggle-to-signup">Don't have an account? <a onclick="setAuthMode('signup')">Sign up</a></span>
@@ -177,10 +179,11 @@ nav.topbar .brand{display:flex;align-items:center;gap:12px}nav.topbar .brand img
 <div id="app-screen">
   <nav class="topbar">
     <div class="brand"><img src="/brands/ravenSharpLogo.png" alt="Raven Sharp"><div class="rs-brand-lock">RAVEN <strong>SHARP</strong><small>AI File Manager</small></div></div>
-    <div class="rs-top-actions"><a class="rs-suite-link" href="https://raven-sharp.com">Raven Sharp Suite</a><button class="ghost" onclick="logout()">Log Out</button></div>
+    <div class="rs-top-actions"><span id="tier-badge" class="badge">Free</span><button id="upgrade-btn" onclick="upgradePro()">Upgrade to Pro — A$9/mo</button><button id="cancel-btn" class="ghost hidden" onclick="cancelPro()">Cancel Pro</button><a class="rs-suite-link" href="https://raven-sharp.com">Raven Sharp Suite</a><button class="ghost" onclick="logout()">Log Out</button></div>
   </nav>
 
   <main>
+    <p id="upgraded-banner" class="hidden" style="background:rgba(52,211,153,.15);border:1px solid var(--success);padding:14px;border-radius:12px;margin-bottom:18px">Welcome to Pro — unlimited scans and sources unlocked.</p>
     <div class="stat-grid" id="stats-grid"></div>
 
     <section class="panel" aria-labelledby="source-heading">
@@ -340,6 +343,7 @@ document.getElementById("auth-submit").addEventListener("click", async () => {
     }
     token = data.access_token;
     localStorage.setItem("sc_token", token);
+    if (new URLSearchParams(location.search).get("plan") === "pro" && data.user.tier === "free") { upgradePro(); return; }
     showApp();
   } catch (e) {
     errorEl.textContent = e.message;
@@ -347,6 +351,57 @@ document.getElementById("auth-submit").addEventListener("click", async () => {
   }
 });
 
+async function loadMe() {
+  try {
+    const me = await api("/auth/me");
+    const pro = me.tier === "pro" || me.tier === "owner";
+    document.getElementById("tier-badge").textContent = pro ? "Pro" : `Free · ${me.scans_this_month}/${me.scans_limit} scans`;
+    document.getElementById("upgrade-btn").classList.toggle("hidden", pro);
+    document.getElementById("cancel-btn").classList.toggle("hidden", me.tier !== "pro");
+    if (pro && new URLSearchParams(location.search).get("upgraded")) document.getElementById("upgraded-banner").classList.remove("hidden");
+    return me;
+  } catch(e) { return null; }
+}
+async function upgradePro() {
+  try { const d = await api("/billing/checkout", {method:"POST", body: JSON.stringify({tier:"pro"})});
+    if (d.checkout_url) location.href = d.checkout_url; else toast("Checkout unavailable");
+  } catch(e) { toast(e.message); }
+}
+async function cancelPro() {
+  if (!confirm("Cancel Pro? You will return to the Free plan.")) return;
+  try { await api("/billing/cancel", {method:"POST", body:"{}"}); toast("Pro cancelled"); loadMe(); }
+  catch(e) { toast(e.message); }
+}
+async function forgotPassword() {
+  const email = document.getElementById("auth-email").value.trim();
+  if (!email) { toast("Enter your email first"); return; }
+  try { const d = await api("/auth/forgot", {method:"POST", body: JSON.stringify({email})}); toast(d.message); }
+  catch(e) { toast(e.message); }
+}
+async function googleCredential(resp) {
+  try { const d = await api("/auth/google", {method:"POST", body: JSON.stringify({credential: resp.credential})});
+    token = d.access_token; localStorage.setItem("sc_token", token); showApp();
+  } catch(e) { toast(e.message); }
+}
+async function initGoogle() {
+  try {
+    const cfg = await fetch(`${API_BASE}/auth/config`).then(r=>r.json());
+    if (!cfg.google_client_id) return;
+    const sc = document.createElement("script"); sc.src = "https://accounts.google.com/gsi/client"; sc.async = true;
+    sc.onload = () => { google.accounts.id.initialize({client_id: cfg.google_client_id, callback: googleCredential});
+      google.accounts.id.renderButton(document.getElementById("google-signin"), {theme:"outline", size:"large", text:"continue_with", width:300}); };
+    document.head.appendChild(sc);
+  } catch(e) {}
+}
+async function handleReset() {
+  const t = new URLSearchParams(location.search).get("reset");
+  if (!t) return;
+  const pw = prompt("Enter a new password (6+ characters)");
+  if (!pw) return;
+  try { await api("/auth/reset", {method:"POST", body: JSON.stringify({token:t, password:pw})});
+    toast("Password reset — log in"); history.replaceState({}, "", "/app.html");
+  } catch(e) { toast(e.message); }
+}
 function logout() {
   Cleaner.reset();
   SourceDashboard.reset();
@@ -359,7 +414,7 @@ function logout() {
 async function showApp() {
   document.getElementById("auth-screen").style.display = "none";
   document.getElementById("app-screen").classList.add("active");
-  await Promise.all([loadStats(), loadSources()]);
+  await Promise.all([loadStats(), loadSources(), loadMe()]);
 }
 
 async function loadStats() {
@@ -397,7 +452,9 @@ async function runScan() { await Cleaner.scanCloud(); }
 function renderGroups(groups) { Cleaner.renderGroups(groups); }
 
 // Restore session on load, then process any OAuth redirect callback
-if (token) { showApp().then(handleOAuthCallback); } else { setAuthMode("login"); handleOAuthCallback(); }
+initGoogle(); handleReset();
+if (location.hash === "#register") setAuthMode("signup");
+if (token) { showApp().then(handleOAuthCallback); } else if (location.hash !== "#register") { setAuthMode("login"); handleOAuthCallback(); }
 </script>
 </body>
 </html>
