@@ -294,9 +294,9 @@
     try {
       const payload = await api("/sources", { signal });
       const sources = window.SourceDashboard ? SourceDashboard.normalize(payload) : Array.isArray(payload) ? payload : payload.sources || [];
-      const supported = window.SourceDashboard ? SourceDashboard.selectedSources(sources) : sources.filter(s => ["gdrive", "dropbox"].includes(s.type));
+      const supported = window.SourceDashboard ? SourceDashboard.selectedSources(sources) : sources.filter(s => ["gdrive", "dropbox", "onedrive", "gphotos"].includes(s.type));
       if (!supported.length) {
-        el("scan-status").textContent = "Select a connected Google Drive or Dropbox account first, or choose device files above.";
+        el("scan-status").textContent = "Select a connected cloud account first (Drive, Dropbox, OneDrive or Google Photos selected), or choose device files above.";
         return;
       }
       let failed = 0;
@@ -304,7 +304,8 @@
         cancelled(signal);
         el("scan-status").textContent = "Scanning " + source.label + "…";
         try {
-          await api("/scan/" + source.type + "/" + encodeURIComponent(source.id), { method: "POST", signal });
+          if (source.type === "gphotos") await window.SourceDashboard.pickGooglePhotos(source, signal);
+          else await api("/scan/" + source.type + "/" + encodeURIComponent(source.id), { method: "POST", signal });
           window.SourceDashboard?.status(source.id, "Scan completed");
         } catch (error) {
           if (signal.aborted || !token) throw error;

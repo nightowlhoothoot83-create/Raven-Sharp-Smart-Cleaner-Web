@@ -3,8 +3,21 @@
   const el = id => document.getElementById(id);
   const providers = {
     gdrive: { label: "Google Drive", key: "SMART_CLEANER_GOOGLE_CLIENT_ID", placeholder: "YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com" },
-    dropbox: { label: "Dropbox", key: "SMART_CLEANER_DROPBOX_APP_KEY", placeholder: "YOUR_DROPBOX_APP_KEY" }
+    dropbox: { label: "Dropbox", key: "SMART_CLEANER_DROPBOX_APP_KEY", placeholder: "YOUR_DROPBOX_APP_KEY" },
+    onedrive: { label: "OneDrive", key: "SMART_CLEANER_MICROSOFT_CLIENT_ID", placeholder: "YOUR_MICROSOFT_CLIENT_ID" },
+    gphotos: { label: "Google Photos (selected only)", key: "SMART_CLEANER_GOOGLE_CLIENT_ID", placeholder: "YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com" }
   };
+  let manualReconnectId = null, configLoaded = false;
+  async function loadConfig() {
+    if (configLoaded) return;
+    configLoaded = true;
+    try {
+      const cfg = await api("/auth/config");
+      if (cfg.google_client_id) window.SMART_CLEANER_GOOGLE_CLIENT_ID = cfg.google_client_id;
+      if (cfg.microsoft_client_id) window.SMART_CLEANER_MICROSOFT_CLIENT_ID = cfg.microsoft_client_id;
+      if (cfg.dropbox_app_key) window.SMART_CLEANER_DROPBOX_APP_KEY = cfg.dropbox_app_key;
+    } catch {}
+  }
   let selected = new Set(), known = new Set(), connections = [];
   const node = (tag, value, cls) => {
     const n = document.createElement(tag);
@@ -61,14 +74,14 @@
         });
         const info = node("div");
         info.append(node("strong", source.label || source.type));
-        info.append(node("p", providers[source.type]?.label || source.type, "scan-help"));
+        info.append(node("p", (providers[source.type]?.label || source.type) + (source.account_email ? " · " + source.account_email : ""), "scan-help"));
         const state = node("p", supported ? "Saved connection · checked when you scan" : "Scanning not available in this web version", "scan-help");
         state.id = "source-state-" + source.id; info.append(state);
         label.append(checkbox, info);
         const actions = node("div", undefined, "scan-actions");
         if (supported) {
           const reconnect = node("button", "Reconnect", "ghost");
-          reconnect.type = "button"; reconnect.addEventListener("click", () => connect(source.type));
+          reconnect.type = "button"; reconnect.addEventListener("click", () => connect(source.type, source.id));
           actions.append(reconnect);
         }
         const remove = node("button", "Disconnect here", "ghost");
@@ -82,21 +95,39 @@
       el("cloud-selection-summary").textContent = "Reload connections before scanning.";
     }
   }
-  function connect(type) {
+  async function connect(type, reconnectId = null) {
     if (Cleaner.isBusy()) { toast("Stop the scan before connecting a source."); return; }
     const provider = providers[type];
     if (!provider || !token) { toast("Log in before connecting a source."); return; }
+    await loadConfig();
     if (!configured(type)) {
-      showManual(type);
+      showManual(type, reconnectId);
       el("connection-status").textContent = provider.label + " sign-in needs OAuth setup. Advanced token connection is available below.";
       return;
     }
     const state = crypto.randomUUID();
     const redirect = window.location.origin + window.location.pathname;
-    sessionStorage.setItem("file-manager-oauth", JSON.stringify({ state, type, created: Date.now() }));
+    sessionStorage.setItem("file-manager-oauth", JSON.stringify({ state, type, reconnectId, created: Date.now() }));
     const query = new URLSearchParams({ client_id: window[provider.key], redirect_uri: redirect, response_type: "token", state });
-    if (type === "gdrive") { query.set("scope", "https://www.googleapis.com/auth/drive"); query.set("prompt", "consent"); }
-    window.location.href = (type === "gdrive" ? "https://accounts.google.com/o/oauth2/v2/auth?" : "https://www.dropbox.com/oauth2/authorize?") + query;
+    let authorize;
+    if (type === "gdrive") {
+      query.set("scope", "openid email profile https://www.googleapis.com/auth/drive.readonly"); // restricted scope; delete/rename needs Drive write consent upgrade
+      query.set("prompt", "select_account consent");  // select_account = add another Google account
+      authorize = "https://accounts.google.com/o/oauth2/v2/auth?";
+    } else if (type === "gphotos") {
+      // Picker only: Google removed whole-library Photos read in 2025.
+      query.set("scope", "openid email profile https://www.googleapis.com/auth/photospicker.mediaitems.readonly");
+      query.set("prompt", "select_account consent");
+      authorize = "https://accounts.google.com/o/oauth2/v2/auth?";
+    } else if (type === "onedrive") {
+      query.set("scope", "openid profile https://graph.microsoft.com/User.Read https://graph.microsoft.com/Files.ReadWrite");
+      query.set("prompt", "select_account");  // add another Microsoft account
+      query.set("response_mode", "fragment");
+      authorize = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?";
+    } else {
+      authorize = "https://www.dropbox.com/oauth2/authorize?";
+    }
+    window.location.href = authorize + query;
   }
   async function callback() {
     const params = new URLSearchParams(window.location.hash.slice(1));
@@ -114,31 +145,53 @@
       el("connection-status").textContent = "Connection cancelled or denied. You can try again.";
       return;
     }
-    await save(pending.type, params.get("access_token"), "My " + providers[pending.type].label);
+    await save(pending.type, params.get("access_token"), "My " + providers[pending.type].label, pending.reconnectId || null);
   }
-  function showManual(type = "gdrive") {
+  function showManual(type = "gdrive", reconnectId = null) {
     if (!providers[type]) return;
+    manualReconnectId = reconnectId;
     el("connect-form").classList.remove("hidden");
     el("connect-type").value = type;
     el("connect-label").value = "My " + providers[type].label;
     el("connect-token").value = "";
   }
   function hideManual() {
+    manualReconnectId = null;
     el("connect-form").classList.add("hidden"); el("connect-token").value = "";
   }
-  async function save(type, accessToken, label) {
+  async function save(type, accessToken, label, reconnectId = null) {
     if (Cleaner.isBusy()) { toast("Stop the scan before connecting a source."); return; }
     if (!providers[type] || !accessToken?.trim()) { el("connection-status").textContent = "Choose a supported source and enter its access token."; return; }
+    const targetId = reconnectId || manualReconnectId;
     el("connection-status").textContent = "Checking " + providers[type].label + " connection…";
     try {
-      await api("/sources/" + type, { method: "POST", body: JSON.stringify({ access_token: accessToken.trim(), account_label: label?.trim() || "My " + providers[type].label }) });
+      const path = targetId ? "/sources/" + encodeURIComponent(targetId) + "/reconnect" : "/sources/" + type;
+      const result = await api(path, { method: "POST", body: JSON.stringify({ access_token: accessToken.trim(), account_label: label?.trim() || "My " + providers[type].label }) });
       hideManual();
-      el("connection-status").textContent = providers[type].label + " connected. Select the account below for scanning. If reconnecting, disconnect the older saved connection.";
+      el("connection-status").textContent = (result.label || providers[type].label) + (result.reconnected ? " reconnected." : " connected.") + " Add another account any time; Free includes 1 source, Pro includes multiple.";
       await load(); await loadStats();
     } catch (error) {
       el("connect-token").value = "";
       el("connection-status").textContent = "Connection failed: " + error.message;
     }
+  }
+  async function pickGooglePhotos(source, signal) {
+    // Picker flow: create session -> user selects in Google Photos ->
+    // poll -> import selected only. No whole-library scan exists.
+    const session = await api("/sources/gphotos/" + encodeURIComponent(source.id) + "/picker-session", { method: "POST", signal, body: "{}" });
+    if (!session.picker_uri) throw new Error("Google Photos picker could not start. Reconnect Google Photos.");
+    window.open(session.picker_uri + "/autoclose", "_blank");
+    status(source.id, "Choose photos in Google Photos, then come back — importing selected only…");
+    const deadline = Date.now() + 10 * 60 * 1000;
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw new DOMException("Stopped", "AbortError");
+      await new Promise(r => setTimeout(r, 3000));
+      const check = await api("/sources/gphotos/" + encodeURIComponent(source.id) + "/picker-session/" + encodeURIComponent(session.session_id), { signal });
+      if (check.media_items_set) {
+        return api("/sources/gphotos/" + encodeURIComponent(source.id) + "/picker-session/" + encodeURIComponent(session.session_id) + "/import", { method: "POST", signal, body: "{}" });
+      }
+    }
+    throw new Error("Google Photos selection timed out. Scan again to pick photos.");
   }
   async function disconnect(id, label, button) {
     if (Cleaner.isBusy()) { toast("Stop the scan before disconnecting a source."); return; }
@@ -156,5 +209,5 @@
     sessionStorage.removeItem("file-manager-oauth");
     hideManual(); el("sources-list").replaceChildren(); el("connection-status").textContent = ""; summary();
   }
-  window.SourceDashboard = { normalize, selectedSources, status, load, connect, callback, showManual, hideManual, save, disconnect, reset };
+  window.SourceDashboard = { normalize, selectedSources, status, load, connect, callback, showManual, hideManual, save, disconnect, reset, pickGooglePhotos, providers };
 })();

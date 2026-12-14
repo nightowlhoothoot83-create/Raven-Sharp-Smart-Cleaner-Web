@@ -11,28 +11,21 @@
   let controller = null, generation = 0;
   const checkboxes = new Map();
   function updateSelection() {
-    el("review-count").textContent = selected.size + " files selected; up to 12 per content review.";
-    el("content-review-btn").disabled = Boolean(controller) || selected.size < 1 || selected.size > 12 || !el("review-consent").checked;
+    el("review-count").textContent = files.size
+      ? files.size + " scanned files across all sources will be checked automatically — no picking needed."
+      : "Scan sources first, then run the automatic cleanup check.";
+    el("content-review-btn").disabled = Boolean(controller) || !files.size || !el("review-consent").checked;
   }
   function setFiles(records, groups) {
-    const excluded = new Set(groups.filter(g => g.kind === "exact_duplicate").flatMap(g => g.files.filter(f => f.id !== g.keep_id).map(f => f.id)));
-    const candidateIds = groups.flatMap(g => g.files.map(f => f.id));
-    const ordered = [...new Set([...candidateIds, ...records.map(f => f.id)])];
     files = new Map(records.map(f => [f.id, f]));
-    reviewed.clear(); results = []; checkboxes.clear(); el("content-results").replaceChildren();
-    selected.clear();
+    reviewed.clear(); results = []; checkboxes.clear(); selected.clear();
+    el("content-results").replaceChildren();
     const list = el("content-candidates"); list.replaceChildren();
-    for (const id of ordered) {
-      if (excluded.has(id) || !files.has(id)) continue;
-      const f = files.get(id);
-      if (selected.size < 12 && !reviewed.has(id)) selected.add(id);
-      const label = node("label", undefined, "review-choice");
-      const check = node("input"); check.type = "checkbox"; check.checked = selected.has(id);
-      checkboxes.set(id, check);
-      check.addEventListener("change", () => { if (check.checked) selected.add(id); else selected.delete(id); updateSelection(); });
-      label.append(check, node("span", f.name + " · " + (f.source === "internal" ? "device" : f.source) + (reviewed.has(id) ? " · reviewed" : "")));
-      list.append(label);
-    }
+    const bySource = {};
+    for (const f of records) bySource[f.source || "internal"] = (bySource[f.source || "internal"] || 0) + 1;
+    list.append(node("p", records.length + " files ready: " +
+      Object.entries(bySource).map(([k, v]) => v + " " + k).join(", ") +
+      ". Automatic grouping finds old, outdated and half-draft versions across every account.", "scan-help"));
     updateSelection();
   }
   async function fileBase64(file) {
@@ -71,38 +64,67 @@
     } finally { URL.revokeObjectURL(url); }
   }
   async function run() {
-    if (Cleaner.isBusy() || !el("review-consent").checked || selected.size < 1 || selected.size > 12) return;
+    if (Cleaner.isBusy() || !el("review-consent").checked || !files.size) return;
     const runGeneration = generation;
-    const ids = [...selected];
     controller = new AbortController();
     const signal = controller.signal;
     Cleaner.setReviewBusy(true); updateSelection();
-    el("content-review-status").textContent = "Preparing the selected content for Claude…";
+    el("content-review-status").textContent = "Checking every scanned file across all sources: grouping revisions, scoring completeness, keeping newest/fullest…";
     try {
-      const previews = [];
-      for (const id of ids) {
-        if (signal.aborted) throw new DOMException("Stopped", "AbortError");
-        try { const p = await preview(id); if (p) previews.push(p); }
-        catch { /* The backend explicitly reports unavailable content. */ }
-      }
-      const result = await api("/scan/content-review", { method: "POST", signal, body: JSON.stringify({
-        file_ids: ids, context: el("review-context").value.trim(), previews, approved_content_processing: true
+      const result = await api("/scan/revision-pipeline", { method: "POST", signal, body: JSON.stringify({
+        context: el("review-context").value.trim(), approved_content_processing: true, use_ai: true
       }) });
       if (signal.aborted || runGeneration !== generation) return;
-      results.push(...result.recommendations);
-      ids.forEach(id => reviewed.add(id));
-      selected.clear();
-      for (const [id, check] of checkboxes) {
-        if (selected.size < 12 && !reviewed.has(id)) selected.add(id);
-        check.checked = selected.has(id);
-      }
-      render(result.recommendations);
-      Cleaner.renderRenames(result.recommendations.filter(r => r.suggested_name).map(r => ({...r.file,ai_suggested_name:r.suggested_name})));
-      el("content-review-status").textContent = "Content review complete. Inspect the reasons, edit proposed names, then approve individual actions.";
+      const plan = result.revision_plan || { groups: [] };
+      results = plan.groups.flatMap(g => g.items);
+      renderPlan(plan, result.ai || {}); renderOrganization(result.organization);
+      Cleaner.renderRenames(results.filter(r => r.suggested_name).map(r => ({...r.file, ai_suggested_name: r.suggested_name})));
+      el("content-review-status").textContent =
+        plan.group_count + " revision groups · " + plan.delete_candidates + " old/half copies flagged for removal · " +
+        plan.review_candidates + " to review · " + plan.rename_suggestions + " filename suggestions. " +
+        (result.ai?.batches_processed ? "AI checked " + result.ai.batches_processed + " automatic batches. " : "Completeness scoring ran on all files. ") +
+        "Nothing was deleted or renamed — confirm each action below.";
     } catch (error) {
-      if (runGeneration === generation) el("content-review-status").textContent = signal.aborted ? "Review stopped. No cleanup actions were applied." : "Review failed: " + error.message + ". No cleanup actions were applied.";
+      if (runGeneration === generation) el("content-review-status").textContent = signal.aborted ? "Stopped. No cleanup actions were applied." : "Check failed: " + error.message + ". No cleanup actions were applied.";
     } finally {
       if (runGeneration === generation) { controller = null; Cleaner.setReviewBusy(false); updateSelection(); }
+    }
+  }
+  function renderPlan(plan, ai) {
+    const list = el("content-results"); list.replaceChildren();
+    if (!plan.groups.length) { list.append(node("p", "No old or half-draft version groups found across your scanned sources.", "scan-help")); return; }
+    for (const group of plan.groups) {
+      const card = node("article", undefined, "group-card");
+      card.append(node("h3", group.title + " — " + group.file_count + " versions (" + group.sources.join(", ") + ")"));
+      for (const item of group.items) {
+        const file = item.file;
+        const row = node("div", undefined, "rename-row");
+        const score = item.completeness?.score;
+        row.append(node("p", (item.action === "keep" ? "KEEP " : item.action.replace(/_/g, " ").toUpperCase() + " ") +
+          file.name + " · " + file.source + (score !== undefined ? " · completeness " + score + "/100" : "")));
+        row.append(node("p", item.ai_reason || item.reason, "reason"));
+        if (item.suggested_name) row.append(editableRename(file, item.suggested_name, Cleaner.getLocalFile(file.id)));
+        if (item.action === "delete_candidate" || item.action === "archive_candidate") {
+          if (["gdrive", "dropbox", "onedrive"].includes(file.source)) {
+            const label = file.source === "gdrive" ? "Approve move to Drive trash"
+              : file.source === "onedrive" ? "Approve move to OneDrive recycle bin" : "Approve Dropbox deletion";
+            const button = node("button", label, "danger"); button.type = "button";
+            button.addEventListener("click", async () => {
+              if (!confirm(label + ": " + file.name + "? The keeper stays. Check provider recovery options first.")) return;
+              button.disabled = true;
+              try { await api("/files/" + encodeURIComponent(file.id) + "?approved=true", { method: "DELETE" }); button.textContent = "Provider confirmed removal"; await loadStats(); }
+              catch (error) { button.disabled = false; toast("Removal was not confirmed: " + error.message); }
+            });
+            row.append(button);
+          } else {
+            row.append(node("p", file.source === "gphotos"
+              ? "Remove this in Google Photos itself — Google's API cannot delete pre-existing photos."
+              : "Remove this original in your device file manager; removing a scan record does not free device storage.", "scan-help"));
+          }
+        }
+        card.append(row);
+      }
+      list.append(card);
     }
   }
   function editableRename(file, suggestion, localFile) {
@@ -111,7 +133,7 @@
     const input = node("input"); input.type = "text"; input.value = suggestion || ""; input.maxLength = 200;
     input.placeholder = "Enter a meaningful filename"; input.setAttribute("aria-label", "New name for " + file.name);
     const status = node("p", "", "scan-help"); status.setAttribute("role", "status");
-    const canCloudRename = ["gdrive", "dropbox"].includes(file.source);
+    const canCloudRename = ["gdrive", "dropbox", "onedrive"].includes(file.source);
     const button = node("button", localFile ? "Approve & download renamed copy" : "Approve cloud rename", "ghost");
     button.type = "button"; button.disabled = !localFile && !canCloudRename;
     button.addEventListener("click", async () => {
@@ -121,7 +143,7 @@
       button.disabled = true;
       try {
         if (localFile) { Cleaner.download(localFile, name); status.textContent = "Renamed copy downloaded; your original is unchanged."; }
-        else { await api("/files/" + encodeURIComponent(file.id) + "/rename", { method: "POST", body: JSON.stringify({new_name:name}) }); status.textContent = "Cloud provider confirmed rename."; file.name = name; }
+        else { await api("/files/" + encodeURIComponent(file.id) + "/rename", { method: "POST", body: JSON.stringify({new_name:name, approved:true}) }); status.textContent = "Cloud provider confirmed rename."; file.name = name; }
       } catch (error) { status.textContent = "Rename was not confirmed: " + error.message; }
       finally { button.disabled = false; }
     });
@@ -148,7 +170,7 @@
           button.addEventListener("click", async () => {
             if (!confirm("Approve " + (file.source === "gdrive" ? "moving to Drive trash" : "deleting from Dropbox") + ": " + file.name + "? Review recovery options in the provider before proceeding.")) return;
             button.disabled = true;
-            try { await api("/files/" + encodeURIComponent(file.id), {method:"DELETE"}); button.textContent = "Provider confirmed cleanup"; await loadStats(); }
+            try { await api("/files/" + encodeURIComponent(file.id) + "?approved=true", {method:"DELETE"}); button.textContent = "Provider confirmed cleanup"; await loadStats(); }
             catch (error) { button.disabled = false; toast("Cleanup was not confirmed: " + error.message); }
           });
           card.append(button);
@@ -156,6 +178,24 @@
       }
       list.append(card);
     }
+  }
+  function renderOrganization(org) {
+    if (!org) return;
+    const list = el("content-results");
+    const card = node("article", undefined, "group-card");
+    const sav = org.savings || {};
+    card.append(node("h3", "Space & subscription saving"));
+    card.append(node("p", sav.gb_recoverable + " GB recoverable of " + sav.total_gb_scanned +
+      " GB scanned (" + sav.percent_recoverable + "%). " + (sav.note || ""), "reason"));
+    if (sav.possible_saving_aud_per_month) card.append(node("p",
+      "Could save about A$" + sav.possible_saving_aud_per_month + "/month (A$" +
+      sav.possible_saving_aud_per_year + "/year) if you drop a storage tier. " + sav.pricing_note, "reason"));
+    card.append(node("h3", "Proposed folder structure (like with like, all sources)"));
+    for (const f of org.folder_structure || [])
+      card.append(node("p", f.folder + " — " + f.file_count + " files · " + f.gb + " GB · " + f.sources.join(", "), "scan-help"));
+    card.append(node("p", org.proposed_move_count + " proposed moves. " + org.permission_rule +
+      " Moves are proposals only in this version — nothing is moved automatically.", "scan-help"));
+    list.prepend(card);
   }
   function reset() {
     generation++; controller?.abort(); controller = null;
@@ -166,6 +206,6 @@
   }
   el("review-consent").addEventListener("change", updateSelection);
   el("content-review-btn").addEventListener("click", run);
-  window.ContentCleanup = {setFiles, run, reset, editableRename, isBusy:()=>Boolean(controller), cancel:()=>controller?.abort(), report:()=>results};
+  window.ContentCleanup = {setFiles, run, reset, editableRename, renderPlan, isBusy:()=>Boolean(controller), cancel:()=>controller?.abort(), report:()=>results};
   updateSelection();
 })();

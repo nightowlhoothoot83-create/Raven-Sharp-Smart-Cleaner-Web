@@ -200,11 +200,12 @@ nav.topbar .brand{display:flex;align-items:center;gap:12px}nav.topbar .brand img
         </details>
         <details class="source-option"><summary>Connect cloud source</summary>
           <div class="scan-actions">
-            <button onclick="connectGoogleDrive()">Google Drive</button>
-            <button onclick="connectDropbox()">Dropbox</button>
+            <button onclick="connectGoogleDrive()">Add Google Drive account</button>
+            <button onclick="connectDropbox()">Add Dropbox account</button>
+            <button onclick="connectOneDrive()">Add OneDrive account</button>
+            <button onclick="connectGooglePhotos()">Add Google Photos (selected only)</button>
           </div>
-          <p class="scan-help">Provider sign-in requires configured OAuth client IDs. If setup is missing, the dashboard shows the advanced token option.</p>
-          <div class="scan-actions"><button disabled>OneDrive — not available yet</button><button disabled>Google Photos — not available yet</button></div>
+          <p class="scan-help">Connect multiple accounts of each provider — Free includes 1 source total, Pro includes multiple. Provider sign-in requires configured OAuth client IDs; if setup is missing, the advanced token option shows. Google Photos is pick-selected-photos only: Google removed whole-library access in 2025, so there is no unattended Photos scan and no delete/rename there.</p>
           <button class="ghost" onclick="showConnectForm('gdrive')">Advanced: connect with access token</button>
         </details>
       </div>
@@ -214,7 +215,7 @@ nav.topbar .brand{display:flex;align-items:center;gap:12px}nav.topbar .brand img
       <button class="ghost" onclick="loadSources()">Refresh connections</button>
       <div id="connect-form" class="hidden" style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border)">
         <p class="scan-help">Advanced connection: enter a provider access token. The backend validates it before saving the connection. Never enter your password here.</p>
-        <div class="field"><label for="connect-type">Provider</label><select id="connect-type"><option value="gdrive">Google Drive</option><option value="dropbox">Dropbox</option></select></div>
+        <div class="field"><label for="connect-type">Provider</label><select id="connect-type"><option value="gdrive">Google Drive</option><option value="dropbox">Dropbox</option><option value="onedrive">OneDrive</option><option value="gphotos">Google Photos (selected only)</option></select></div>
         <div class="field"><label for="connect-token">Access token</label><input type="password" id="connect-token" autocomplete="off" spellcheck="false"></div>
         <div class="field"><label for="connect-label">Account label</label><input type="text" id="connect-label" placeholder="My Work Drive"></div>
         <button onclick="submitConnect()">Validate &amp; connect</button><button class="ghost" onclick="hideConnectForm()">Cancel</button>
@@ -254,7 +255,7 @@ nav.topbar .brand{display:flex;align-items:center;gap:12px}nav.topbar .brand img
 
     <section class="panel">
       <h2>Scan connected cloud sources</h2>
-      <p class="scan-help">Scan connected Google Drive and Dropbox accounts, then review matching files alongside your device scans.</p>
+      <p class="scan-help">Scan selected Drive, Dropbox and OneDrive accounts together; Google Photos opens the picker so you choose photos to import. Then review matches across all sources and device scans.</p>
       <p id="cloud-selection-summary" class="scan-help">No cloud accounts selected.</p>
       <button id="scan-btn" onclick="runScan()">Scan selected cloud accounts</button>
       <span id="scan-status" style="margin-left:12px;color:var(--muted);font-size:0.88rem"></span>
@@ -268,15 +269,15 @@ nav.topbar .brand{display:flex;align-items:center;gap:12px}nav.topbar .brand img
       <button id="export-report" class="ghost" type="button" disabled>Download review report</button>
     </section>
     <section class="panel" aria-labelledby="content-heading">
-      <h2 id="content-heading">2. Content cleanup with Claude</h2>
-      <p class="scan-help">After basic matching, inspect selected images, screenshots, PDF pages and document text. Review possible blurry images, redundant screenshots, partial drafts, earlier versions and outdated details. Recommendations do not mean a file is definitely unwanted.</p>
+      <h2 id="content-heading">2. Find old &amp; half-draft versions automatically</h2>
+      <p class="scan-help">One run checks every scanned file across all accounts: groups revisions, looks inside extracted content, scores completeness, keeps the newest/fullest copy and flags old, outdated and half-draft versions for your confirmed removal. Generic filenames get content-based suggestions. Unique content is protected — it is flagged review, never delete.</p>
       <label for="review-context">What should be kept? What is no longer relevant?</label>
       <textarea id="review-context" maxlength="2000" rows="3" placeholder="Example: Totalspan project — keep signed plans, the latest complete revision and anything with unique information. Flag earlier drafts for review."></textarea>
-      <p class="scan-help">Give context for relevance. Old dates or blurry images alone cannot establish that a file is unnecessary. Up to 12 files per review; image previews and PDFs up to 2 MB each, PDFs up to 30 pages. Larger or unreadable files may have only an extracted-text excerpt or no content coverage.</p>
+      <p class="scan-help">Give context for relevance. Old dates or blurry images alone cannot establish that a file is unnecessary. No picking files: AI content review runs in automatic batches behind the scenes. Files with no extracted content are scored on metadata only and labelled as such.</p>
       <div id="content-candidates"><p class="scan-help">Run the basic scan first.</p></div>
       <p id="review-count" class="scan-help"></p>
-      <label class="scan-consent"><input id="review-consent" type="checkbox"> I approve sending selected content previews and document excerpts to Claude for this review. No cleanup actions will run automatically.</label>
-      <button id="content-review-btn" disabled>Review selected content with Claude</button>
+      <label class="scan-consent"><input id="review-consent" type="checkbox"> I approve sending content excerpts from my scanned files to Claude in automatic batches for this check. No deletions or renames run without my confirmation.</label>
+      <button id="content-review-btn" disabled>Find old &amp; half-draft versions</button>
       <p id="content-review-status" class="scan-help" role="status" aria-live="polite"></p>
       <div id="content-results"></div>
     </section>
@@ -439,6 +440,8 @@ function fmtBytes(n) {
 
 function connectGoogleDrive() { SourceDashboard.connect("gdrive"); }
 function connectDropbox() { SourceDashboard.connect("dropbox"); }
+function connectOneDrive() { SourceDashboard.connect("onedrive"); }
+function connectGooglePhotos() { SourceDashboard.connect("gphotos"); }
 async function handleOAuthCallback() { await SourceDashboard.callback(); }
 function showConnectForm(type) { SourceDashboard.showManual(type); }
 function hideConnectForm() { SourceDashboard.hideManual(); }
